@@ -1,9 +1,10 @@
 /**
- * Controlador Principal — Rotas Duas Rodas SC (Mapa 3D + Moto 3D + Tour 360° + Chat Copiloto)
+ * Controlador Principal — Rotas Duas Rodas SC
+ * Orquestra: Mapa 3D GLB/SHP + Motocicleta 3D + Serras 2-GLBs + Tour 360° + Chat Copiloto + Passaporte Café
  */
 (function () {
   const DATA = window.ROTAS_DUAS_RODAS;
-  let activeRouteId = "rio-do-rastro";
+  let activeRouteId = "sc-estado";
   let activeFilter = "all";
   let activeStopId = null;
   let leafletMap = null;
@@ -11,6 +12,39 @@
 
   function getRoute(id) {
     return DATA.rotas.find((r) => r.id === id) || DATA.rotas[0];
+  }
+
+  function showToast(html, durationMs = 3600) {
+    const toast = document.getElementById("approachToast");
+    if (!toast) return;
+    toast.innerHTML = html;
+    toast.classList.add("is-visible");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => toast.classList.remove("is-visible"), durationMs);
+  }
+
+  function hookEngine360Passport() {
+    if (!window.Engine360) return;
+    const origOpen = window.Engine360.open;
+    const origLoad = window.Engine360.loadScene;
+    window.Engine360.open = function (sceneId) {
+      if (window.PassaporteBiker && sceneId) {
+        window.PassaporteBiker.record360Visit(sceneId);
+        if (window.TerrainMoto3D && window.TerrainMoto3D.refreshStopBeacons) {
+          window.TerrainMoto3D.refreshStopBeacons();
+        }
+      }
+      return origOpen.call(window.Engine360, sceneId);
+    };
+    window.Engine360.loadScene = function (sceneId) {
+      if (window.PassaporteBiker && sceneId) {
+        window.PassaporteBiker.record360Visit(sceneId);
+        if (window.TerrainMoto3D && window.TerrainMoto3D.refreshStopBeacons) {
+          window.TerrainMoto3D.refreshStopBeacons();
+        }
+      }
+      return origLoad.call(window.Engine360, sceneId);
+    };
   }
 
   function renderElevationSVG(route) {
@@ -56,7 +90,7 @@
   function renderRoutePanel(route) {
     document.getElementById("routeCodeBadge").textContent = route.codigo;
     document.getElementById("routeCodeBadge").style.backgroundColor = route.corRota;
-    document.getElementById("routeTitle").textContent = route.nome;
+    document.getElementById("routeTitle").textContent = route.nomeCompleto || route.nome;
     document.getElementById("routeSubtitle").textContent = `${route.trecho} · ${route.avaliacao}`;
     document.getElementById("routeSummary").textContent = route.resumo;
 
@@ -78,16 +112,25 @@
       (p) => activeFilter === "all" || p.categoria === activeFilter
     );
 
+    const pb = window.PassaporteBiker;
     filtered.forEach((parada) => {
       const cat = DATA.categoriasParada[parada.categoria] || DATA.categoriasParada.mirante;
+      const stamped = pb && parada.stampId ? pb.isStamped(parada.stampId) : false;
       const item = document.createElement("button");
       item.type = "button";
-      item.className = "stop-item" + (parada.id === activeStopId ? " is-active" : "");
+      item.className = "stop-item" + (parada.id === activeStopId ? " is-active" : "") + (stamped ? " is-stamped" : "");
       item.dataset.stopId = parada.id;
+
+      const stampTag = parada.stampId
+        ? stamped
+          ? `<span class="stop-stamp-pill is-done">✓ Carimbado</span>`
+          : `<span class="stop-stamp-pill">🏷️ Vale Café</span>`
+        : "";
+
       item.innerHTML = `
         <span class="stop-item-icon" style="color:${cat.cor}">${cat.icone}</span>
         <span class="stop-item-text">
-          <strong>${parada.nome}</strong>
+          <strong>${parada.nome} ${stampTag}</strong>
           <small>Km ${parada.km} · ${parada.altitude} m · ${cat.label}</small>
         </span>
       `;
@@ -96,6 +139,48 @@
       });
       listEl.appendChild(item);
     });
+  }
+
+  function refreshStopCardStampUI(parada) {
+    const pb = window.PassaporteBiker;
+    const stampMeta = pb ? pb.findStampForStop(parada) : null;
+    const metaEl = document.getElementById("stopCardMonumentMeta");
+    const btnStamp = document.getElementById("btnStopStamp");
+
+    if (!stampMeta) {
+      metaEl.hidden = true;
+      btnStamp.hidden = true;
+      return;
+    }
+
+    const done = pb.isStamped(stampMeta.id);
+    metaEl.hidden = false;
+    metaEl.classList.toggle("is-done", done);
+    metaEl.innerHTML = `
+      <div class="monument-meta-row">
+        <strong>${stampMeta.tipo === "monumento" ? `🏆 Monumento Rota Biker ${stampMeta.numero}` : `⛰️ Marco Oficial ${stampMeta.numero}`}</strong>
+        <span>${done ? "✓ Carimbado no Passaporte" : `+${stampMeta.xp} XP`}</span>
+      </div>
+      <div class="monument-meta-cafe">☕ ${stampMeta.premioCafe}</div>
+      ${
+        stampMeta.instagram
+          ? `<a class="monument-ig-link" href="${stampMeta.instagram}" target="_blank" rel="noopener">↗ Instagram Oficial do Ponto</a>`
+          : ""
+      }
+    `;
+
+    btnStamp.hidden = false;
+    btnStamp.textContent = done ? "✓ Ponto Carimbado" : "🏷️ Carimbar + Café";
+    btnStamp.classList.toggle("is-done", done);
+    btnStamp.onclick = () => {
+      const res = pb.stampPoint(stampMeta.id, "cartao");
+      refreshStopCardStampUI(parada);
+      renderStopsList(getRoute(activeRouteId));
+      window.TerrainMoto3D.refreshStopBeacons();
+      if (res.added) {
+        showToast(`🏆 <strong>${stampMeta.nome}</strong> carimbado! +${stampMeta.xp} XP · Total: ${res.metrics.totalStamps}/10`);
+      }
+    };
   }
 
   function openStopCard(parada, route) {
@@ -110,8 +195,23 @@
     document.getElementById("stopCardInfra").textContent = parada.oQueTem;
     document.getElementById("stopCardTip").textContent = parada.dicaPiloto;
 
+    refreshStopCardStampUI(parada);
+
     const btn360 = document.getElementById("btnStopOpen360");
-    btn360.onclick = () => window.Engine360.open(parada.scene360Id);
+    btn360.onclick = () => {
+      window.Engine360.open(parada.scene360Id);
+      refreshStopCardStampUI(parada);
+    };
+
+    const btnDrill = document.getElementById("btnStopDrillSerra");
+    if (parada.drillRouteId && parada.drillRouteId !== activeRouteId) {
+      const targetRoute = getRoute(parada.drillRouteId);
+      btnDrill.hidden = false;
+      btnDrill.textContent = targetRoute.mode === "serra-2glb" ? `⛰️ 2 GLBs ${targetRoute.nome}` : `🌲 Abrir ${targetRoute.nome}`;
+      btnDrill.onclick = () => selectRoute(parada.drillRouteId, true);
+    } else {
+      btnDrill.hidden = true;
+    }
 
     const btnResume = document.getElementById("btnStopResumeRide");
     btnResume.onclick = () => {
@@ -123,7 +223,6 @@
     card.hidden = false;
     window.TerrainMoto3D.highlightStopPin(parada.id);
 
-    // Atualiza destaque na lista lateral
     document.querySelectorAll(".stop-item").forEach((el) => {
       el.classList.toggle("is-active", el.dataset.stopId === parada.id);
     });
@@ -136,35 +235,48 @@
     }
     const route = getRoute(routeId);
     const parada = route.paradas.find((p) => p.id === stopId) || route.paradas[0];
-    window.TerrainMoto3D.jumpToProgress(parada.t, !pauseMoto);
-    updatePlayBtn(!pauseMoto);
-    openStopCard(parada, route);
+    setTimeout(() => {
+      window.TerrainMoto3D.jumpToProgress(parada.t, !pauseMoto);
+      updatePlayBtn(!pauseMoto);
+      openStopCard(parada, route);
+    }, routeId !== activeRouteId ? 240 : 0);
   }
 
   function selectRoute(routeId, autoPlay = true) {
     activeRouteId = routeId;
     activeStopId = null;
+    activeFilter = "all";
+    document.querySelectorAll(".filter-chip").forEach((c) => {
+      c.classList.toggle("is-active", c.dataset.filter === "all");
+    });
+
     const route = getRoute(routeId);
 
-    document.querySelectorAll(".route-nav-btn").forEach((btn) => {
+    document.querySelectorAll(".route-nav-btn[data-route-id]").forEach((btn) => {
       btn.classList.toggle("is-active", btn.dataset.routeId === routeId);
     });
     document.getElementById("btnOverviewSC").classList.remove("is-active");
     document.getElementById("stopDetailCard").hidden = true;
     document.getElementById("hudBar").classList.remove("is-hidden");
 
-    window.TerrainMoto3D.loadRoute(routeId, 0.04);
+    window.TerrainMoto3D.loadRoute(routeId, 0.02, false);
     window.TerrainMoto3D.setPlaying(autoPlay);
     updatePlayBtn(autoPlay);
     renderRoutePanel(route);
   }
 
   function enterOverviewSC() {
-    document.querySelectorAll(".route-nav-btn").forEach((btn) => btn.classList.remove("is-active"));
+    activeRouteId = "sc-estado";
+    const route = getRoute("sc-estado");
+    document.querySelectorAll(".route-nav-btn[data-route-id]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.routeId === "sc-estado");
+    });
     document.getElementById("btnOverviewSC").classList.add("is-active");
     document.getElementById("stopDetailCard").hidden = true;
-    document.getElementById("hudBar").classList.add("is-hidden");
+    document.getElementById("hudBar").classList.remove("is-hidden");
+    renderRoutePanel(route);
     window.TerrainMoto3D.showOverviewSC();
+    setCameraUI("orbit");
   }
 
   function updatePlayBtn(isPlaying) {
@@ -181,15 +293,21 @@
   }
 
   function showApproachToast(parada) {
-    const toast = document.getElementById("approachToast");
     const cat = DATA.categoriasParada[parada.categoria] || DATA.categoriasParada.mirante;
-    toast.innerHTML = `<span>${cat.icone} Passando por <strong>${parada.nome.split(" · ")[0]}</strong> (${parada.altitude} m)</span>`;
-    toast.classList.add("is-visible");
-    clearTimeout(toast._timer);
-    toast._timer = setTimeout(() => toast.classList.remove("is-visible"), 3400);
+    const pb = window.PassaporteBiker;
+    let suffix = "";
+    if (pb && parada.stampId) {
+      const res = pb.stampByStop(parada, "moto-passagem");
+      if (res.added) {
+        renderStopsList(getRoute(activeRouteId));
+        window.TerrainMoto3D.refreshStopBeacons();
+        const cafes = res.metrics.unlockedCoffees.length;
+        suffix = ` · 🏷️ <strong>Carimbado +${res.item.xp} XP!</strong>${cafes > 0 ? ` ☕(${cafes} Café)` : ""}`;
+      }
+    }
+    showToast(`<span>${cat.icone} Passando por <strong>${parada.nome.split(" · ")[0]}</strong> (${parada.altitude} m)${suffix}</span>`);
   }
 
-  // Mapa 2D / Satélite real (Leaflet) com GPS das 3 serras
   function openSatelliteMap() {
     const modal = document.getElementById("map2DModal");
     modal.classList.add("is-open");
@@ -210,16 +328,27 @@
 
     leafletLayerGroup.clearLayers();
     const activeRoute = getRoute(activeRouteId);
+    const GIS = window.SC_GIS_DATA;
 
+    // Desenha traçado real de cada rota (scTour + 3 serras)
     DATA.rotas.forEach((rota) => {
       const isCurrent = rota.id === activeRouteId;
-      L.polyline(rota.gpsPath, {
-        color: rota.corRota,
-        weight: isCurrent ? 5 : 3.5,
-        opacity: isCurrent ? 0.95 : 0.7
-      }).addTo(leafletLayerGroup);
+      let latLngs = rota.gpsPath || [];
+      if (rota.id === "sc-estado" && GIS && GIS.paths.scTour) {
+        latLngs = GIS.paths.scTour.map(([lo, la]) => [la, lo]);
+      } else if (rota.gisPathKey && GIS && GIS.paths[rota.gisPathKey]) {
+        latLngs = GIS.paths[rota.gisPathKey].map(([lo, la]) => [la, lo]);
+      }
+      if (latLngs.length > 1) {
+        L.polyline(latLngs, {
+          color: rota.corRota,
+          weight: isCurrent ? 5 : 3,
+          opacity: isCurrent ? 0.95 : 0.65
+        }).addTo(leafletLayerGroup);
+      }
 
       rota.paradas.forEach((p) => {
+        if (!p.coords) return;
         const cat = DATA.categoriasParada[p.categoria] || DATA.categoriasParada.mirante;
         const marker = L.circleMarker(p.coords, {
           radius: isCurrent ? 7 : 5,
@@ -245,7 +374,10 @@
 
     setTimeout(() => {
       leafletMap.invalidateSize();
-      leafletMap.fitBounds(L.latLngBounds(activeRoute.gpsPath), { padding: [36, 36] });
+      const targetCoords = activeRoute.paradas.filter((p) => p.coords).map((p) => p.coords);
+      if (targetCoords.length > 1) {
+        leafletMap.fitBounds(L.latLngBounds(targetCoords), { padding: [36, 36] });
+      }
     }, 120);
   }
 
@@ -265,17 +397,20 @@
       enterOverviewSC();
     } else if (act.type === "camera") {
       setCameraUI(act.mode);
+    } else if (act.type === "passport") {
+      window.PassaporteBiker.openModal();
     }
   }
 
   function init() {
-    // Monta botões das 3 rotas na barra superior
     const navBar = document.getElementById("routeNavBar");
     DATA.rotas.forEach((rota) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "route-nav-btn";
       btn.dataset.routeId = rota.id;
+      const glbTag = rota.mode === "serra-2glb" ? " · 2 GLBs" : rota.mode === "state-glb" ? " · GLB+SHP" : "";
+      btn.title = `${rota.nomeCompleto || rota.nome}${glbTag}`;
       btn.innerHTML = `
         <span class="highway-shield" style="--shield-color:${rota.corRota}">${rota.codigo}</span>
         <span class="route-nav-name">${rota.nome}</span>
@@ -286,7 +421,6 @@
 
     document.getElementById("btnOverviewSC").addEventListener("click", enterOverviewSC);
 
-    // Filtros de parada
     document.querySelectorAll(".filter-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
         activeFilter = chip.dataset.filter;
@@ -296,7 +430,6 @@
       });
     });
 
-    // Controles do HUD inferior
     document.getElementById("btnPlayPause").addEventListener("click", () => {
       const next = !window.TerrainMoto3D.isPlaying();
       window.TerrainMoto3D.setPlaying(next);
@@ -337,7 +470,6 @@
       document.getElementById("stopDetailCard").hidden = true;
     });
 
-    // Toggle painéis laterais (Guia da Rota e Chat Copiloto)
     const leftDrawer = document.getElementById("routeDrawer");
     document.getElementById("btnToggleRouteDrawer").addEventListener("click", () => {
       leftDrawer.classList.toggle("is-collapsed");
@@ -351,13 +483,35 @@
       chatDrawer.classList.remove("is-open");
     });
 
-    // Inicializa Motor 360°, Chat e Motor 3D
+    // Em telas mobile (< 780px), recolhe o chat na abertura para mostrar o mapa 3D livremente
+    if (window.innerWidth <= 780) {
+      chatDrawer.classList.remove("is-open");
+      leftDrawer.classList.add("is-collapsed");
+    }
+
+    window.PassaporteBiker.init({
+      onNavigateStop: (rId, sId) => focusStop(rId, sId, true),
+      onStateChange: () => {
+        renderStopsList(getRoute(activeRouteId));
+        window.TerrainMoto3D.refreshStopBeacons();
+      }
+    });
+
     window.Engine360.init();
+    hookEngine360Passport();
     window.ChatCopiloto.init(handleChatAction);
+
+    const loadingBanner = document.getElementById("glbLoadingBanner");
+    const loadingText = document.getElementById("glbLoadingText");
 
     window.TerrainMoto3D.init({
       containerId: "viewport3D",
       markersLayerId: "pins3DLayer",
+      onLoadingChange: (isLoading, msg) => {
+        if (!loadingBanner) return;
+        loadingBanner.hidden = !isLoading;
+        if (loadingText && msg) loadingText.textContent = msg;
+      },
       onTelemetry: ({ progress, altitudeM, speedKmh, kmAtual, leanDeg }) => {
         scrubber.value = Math.round(progress * 1000);
         document.getElementById("telAlt").textContent = `${altitudeM} m`;
@@ -378,8 +532,8 @@
       }
     });
 
-    // Ativa rota inicial
-    selectRoute("rio-do-rastro", true);
+    // Inicia no Circuito Estadual SC (sc_terreno.glb + contornos SHP + motinha Kibiji + 7 Monumentos)
+    selectRoute("sc-estado", true);
     setCameraUI("chase");
   }
 

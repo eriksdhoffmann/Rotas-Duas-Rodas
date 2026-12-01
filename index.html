@@ -14,13 +14,18 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
-  <link rel="stylesheet" href="css/style.css?v=3" />
+  <link rel="stylesheet" href="css/style.css?v=4" />
 </head>
 <body>
 
-  <!-- 1. VIEWPORT 3D PRINCIPAL (TERRENO SERRANO + MOTO 3D) -->
+  <!-- 1. VIEWPORT 3D PRINCIPAL (GLB ESTADO SC + CONTORNOS SHP + 2 GLBs DAS SERRAS + MOTO 3D) -->
   <main id="viewport3D" aria-label="Mapa 3D interativo das rotas de moto de Santa Catarina"></main>
   <div id="pins3DLayer" aria-label="Pontos de parada interativos no mapa 3D"></div>
+
+  <div id="glbLoadingBanner" class="glb-loading-banner" hidden>
+    <span class="glb-spinner" aria-hidden="true"></span>
+    <span id="glbLoadingText">Carregando modelo 3D real GLB…</span>
+  </div>
 
   <!-- 2. BARRA SUPERIOR DE NAVEGAÇÃO -->
   <header class="top-bar">
@@ -28,23 +33,26 @@
       <div class="brand-emblem" aria-hidden="true">🏍</div>
       <div class="brand-text">
         <h1>Rotas Duas Rodas · SC</h1>
-        <span>Mapa 3D · Tour Virtual 360°</span>
+        <span>Mapa 3D GLB · SHP · Tour 360°</span>
       </div>
     </div>
 
-    <nav class="route-nav-group" aria-label="Principais rotas de moto de Santa Catarina">
+    <nav class="route-nav-group" aria-label="Modos 3D e principais rotas de moto de Santa Catarina">
       <div id="routeNavBar" style="display:flex;gap:6px;"></div>
-      <button type="button" id="btnOverviewSC" class="route-nav-btn" title="Visualizar as 3 rotas conectadas em Santa Catarina">
-        🗺️ <span class="route-nav-name">Mapa Geral SC</span>
+      <button type="button" id="btnOverviewSC" class="route-nav-btn" title="Vista aérea completa do Estado de Santa Catarina em GLB + SHP">
+        🛰️ <span class="route-nav-name">Vista SC</span>
       </button>
     </nav>
 
     <div class="top-right-actions">
+      <button type="button" id="btnOpenPassport" class="icon-pill-btn is-passport" title="Passaporte Rota Biker SC · Carimbos e Vale Café">
+        ☕ Passaporte 0/10
+      </button>
       <button type="button" id="btnToggleRouteDrawer" class="icon-pill-btn" title="Mostrar ou ocultar painel da rota">
-        📋 Guia &amp; Paradas
+        📋 Guia
       </button>
       <button type="button" id="btnToggleChat" class="icon-pill-btn is-accent" title="Abrir Chat Copiloto Duas Rodas">
-        💬 Chat Copiloto
+        💬 Copiloto
       </button>
     </div>
   </header>
@@ -56,10 +64,10 @@
   <aside id="routeDrawer" class="route-drawer" aria-label="Detalhes e paradas da rota">
     <div class="drawer-header">
       <div class="drawer-top-row">
-        <span id="routeCodeBadge" class="route-code-badge">SC-390</span>
+        <span id="routeCodeBadge" class="route-code-badge">SC · 360</span>
       </div>
-      <h2 id="routeTitle">Serra do Rio do Rastro</h2>
-      <p id="routeSubtitle" class="route-subtitle">Lauro Müller ↔ Bom Jardim da Serra</p>
+      <h2 id="routeTitle">Circuito Estadual SC · Monumentos Rota Biker</h2>
+      <p id="routeSubtitle" class="route-subtitle">Timbé do Sul ↔ Serras ↔ Litoral ↔ Vale Europeu ↔ Porto União</p>
     </div>
 
     <div class="drawer-scroll">
@@ -68,31 +76,32 @@
       <div class="stats-strip">
         <div class="stat-cell">
           <span>Extensão</span>
-          <strong id="statDist">35 km</strong>
+          <strong id="statDist">785 km</strong>
         </div>
         <div class="stat-cell">
           <span>Alt. Máx</span>
-          <strong id="statAlt">1460 m</strong>
+          <strong id="statAlt">1470 m</strong>
         </div>
         <div class="stat-cell">
           <span>Curvas</span>
-          <strong id="statCurves">284</strong>
+          <strong id="statCurves">492</strong>
         </div>
       </div>
 
       <div class="elev-wrap">
-        <div class="elev-label">Perfil Altimétrico da Serra</div>
+        <div class="elev-label">Perfil Altimétrico da Rota</div>
         <div id="elevationChart"></div>
       </div>
 
       <div class="rider-meta-box">
-        <div><strong>Piso:</strong> <span id="routePiso"></span></div>
+        <div><strong>Modelo 3D / Piso:</strong> <span id="routePiso"></span></div>
         <div style="margin-top:4px;"><strong>Clima &amp; Alerta:</strong> <span id="routeAlert"></span></div>
       </div>
 
-      <p class="section-label">Onde Parar na Rota</p>
+      <p class="section-label">Onde Parar &amp; Carimbar na Rota</p>
       <div class="filter-row" role="group" aria-label="Filtrar pontos de parada">
         <button type="button" class="filter-chip is-active" data-filter="all">Todos</button>
+        <button type="button" class="filter-chip" data-filter="monumento">🏆 Monumentos</button>
         <button type="button" class="filter-chip" data-filter="mirante">⛰️ Mirantes</button>
         <button type="button" class="filter-chip" data-filter="parada">☕ Café</button>
         <button type="button" class="filter-chip" data-filter="apoio">⛽ Posto</button>
@@ -110,6 +119,7 @@
       <button type="button" id="btnCloseStopCard" class="close-mini-btn" aria-label="Fechar detalhes">×</button>
     </div>
     <h3 id="stopCardTitle"></h3>
+    <div id="stopCardMonumentMeta" class="stop-monument-banner" hidden></div>
     <p id="stopCardSummary"></p>
     <div class="stop-info-block">
       <strong>O que tem para motociclistas</strong>
@@ -119,9 +129,11 @@
       <strong>Dica do Piloto</strong>
       <span id="stopCardTip"></span>
     </div>
-    <div class="stop-card-actions">
-      <button type="button" id="btnStopOpen360" class="btn-primary-360">🌐 Abrir Tour 360°</button>
-      <button type="button" id="btnStopResumeRide" class="btn-secondary-ride">▶ Seguir Viagem</button>
+    <div class="stop-card-actions is-wrap">
+      <button type="button" id="btnStopStamp" class="btn-stamp-card" hidden>🏷️ Carimbar + Café</button>
+      <button type="button" id="btnStopOpen360" class="btn-primary-360">🌐 Tour 360°</button>
+      <button type="button" id="btnStopDrillSerra" class="btn-secondary-ride" hidden>⛰️ 2 GLBs Serra</button>
+      <button type="button" id="btnStopResumeRide" class="btn-secondary-ride">▶ Seguir</button>
     </div>
   </section>
 
@@ -185,10 +197,10 @@
     <div id="chatMessages" class="chat-messages"></div>
 
     <div class="chat-quick-bar">
+      <button type="button" class="chat-quick-chip" data-prompt="Quais são os 7 Monumentos Rota Biker em SC e como ganhar café?">🏆 Monumentos &amp; Café</button>
+      <button type="button" class="chat-quick-chip" data-prompt="Me mostra a Serra do Corvo Branco nos 2 GLBs e o corte de 90m">⛰️ Corvo Branco (2 GLBs)</button>
       <button type="button" class="chat-quick-chip" data-prompt="Onde parar para café e gasolina na Serra do Rio do Rastro?">☕ Paradas SC-390</button>
-      <button type="button" class="chat-quick-chip" data-prompt="Me mostra a Serra do Corvo Branco e o corte de 90m">⛰️ Corvo Branco</button>
-      <button type="button" class="chat-quick-chip" data-prompt="Roteiro de 2 dias ligando Rio do Rastro e Corvo Branco">🗓️ Roteiro 2 dias</button>
-      <button type="button" class="chat-quick-chip" data-prompt="Qual rota é melhor para moto Big Trail ou Custom?">🏍️ Por estilo de moto</button>
+      <button type="button" class="chat-quick-chip" data-prompt="Mostrar a motinha andando no mapa SHP e GLB do Estado de SC">🗺️ Moto no Mapa SC</button>
       <button type="button" class="chat-quick-chip" data-prompt="Quero ver a Serra Dona Francisca em Joinville">🌲 Dona Francisca</button>
     </div>
 
@@ -211,6 +223,7 @@
         class="google360-frame"
         title="Google Street View 360° Interativo"
         referrerpolicy="no-referrer-when-downgrade"
+        allow="accelerometer; gyroscope; fullscreen"
         allowfullscreen></iframe>
     </div>
 
@@ -295,23 +308,45 @@
   <section id="map2DModal" class="map2d-modal" role="dialog" aria-modal="true" aria-label="Mapa Satélite 2D das rotas">
     <div class="map2d-window">
       <div class="map2d-header">
-        <h3>🛰️ Mapa Satélite GPS — SC-390, SC-370 &amp; SC-418 (Clique em qualquer ponto para levar a Moto 3D)</h3>
+        <h3>🛰️ Mapa Satélite GPS — Circuito SC, Monumentos Biker &amp; Serras (Clique em qualquer ponto para levar a Moto 3D)</h3>
         <button type="button" id="btnCloseMap2D" class="close-mini-btn" aria-label="Fechar mapa satélite">×</button>
       </div>
       <div id="leafletMapContainer"></div>
     </div>
   </section>
 
+  <!-- 9. MODAL PASSAPORTE ROTA BIKER SC & VALE CAFÉ (GAMIFICAÇÃO) -->
+  <section id="passportModal" class="passport-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Passaporte Rota Biker SC e Recompensas de Café">
+    <div class="passport-window">
+      <div class="passport-header">
+        <div>
+          <h3>🏆 Passaporte Rota Biker · Santa Catarina</h3>
+          <small>Passe com a motinha, visite o Tour 360° ou carimbe nos Monumentos para ganhar Café &amp; XP</small>
+        </div>
+        <div class="passport-header-actions">
+          <button type="button" id="btnResetPassport" class="btn-reset-pass" title="Reiniciar carimbos salvos">↺ Zerar</button>
+          <button type="button" id="btnClosePassport" class="close-mini-btn" aria-label="Fechar passaporte">×</button>
+        </div>
+      </div>
+      <div id="passportBody" class="passport-body"></div>
+    </div>
+  </section>
+
   <!-- Bibliotecas 3D locais (funciona 100% offline / file://) -->
   <script src="js/vendor/three.min.js"></script>
   <script src="js/vendor/OrbitControls.js"></script>
+  <script src="js/vendor/GLTFLoader.js"></script>
+
+  <!-- Dados GIS Reais (OSRM + SHP SC + Metadados GLB) -->
+  <script src="js/sc-gis-data.js?v=4"></script>
 
   <!-- Módulos da Aplicação -->
-  <script src="js/rotas-data.js?v=3"></script>
-  <script src="js/panorama-generator.js?v=3"></script>
-  <script src="js/engine360.js?v=3"></script>
-  <script src="js/terrain-moto-3d.js?v=3"></script>
-  <script src="js/chat-copiloto.js?v=3"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/passaporte-biker.js?v=4"></script>
+  <script src="js/rotas-data.js?v=4"></script>
+  <script src="js/panorama-generator.js?v=4"></script>
+  <script src="js/engine360.js?v=4"></script>
+  <script src="js/terrain-moto-3d.js?v=4"></script>
+  <script src="js/chat-copiloto.js?v=4"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>
