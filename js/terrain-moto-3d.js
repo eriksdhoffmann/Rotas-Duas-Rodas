@@ -46,6 +46,8 @@ window.TerrainMoto3D = (function () {
   let speedMultiplier = 1.0;
   let cameraMode = "chase"; // "chase" | "rider" | "orbit"
   let currentLean = 0;
+  let smoothYaw = null;
+  let smoothPitch = 0;
   let currentSpeedKmh = 52;
   let lastNotifiedStopId = null;
 
@@ -472,50 +474,137 @@ window.TerrainMoto3D = (function () {
     return root;
   }
 
-  // Constrói tubo base + rastro luminoso progressivo estilo Qgis2threejs Kibiji
+  // Simplifica pontos muito próximos em XZ e suaviza o perfil Y para evitar quebras/amontoados na estrada
+  function buildSmoothRoadPoints(rawPts, minStepXZ = 0.28, smoothPasses = 10, liftY = 0.25) {
+    if (!rawPts || rawPts.length < 2) return rawPts || [];
+    const filtered = [rawPts[0].clone()];
+    for (let i = 1; i < rawPts.length - 1; i++) {
+      const prev = filtered[filtered.length - 1];
+      const cur = rawPts[i];
+      if (Math.hypot(cur.x - prev.x, cur.z - prev.z) >= minStepXZ) {
+        filtered.push(cur.clone());
+      }
+    }
+    filtered.push(rawPts[rawPts.length - 1].clone());
+
+    const n = filtered.length;
+    if (n >= 3) {
+      let ys = filtered.map((p) => p.y);
+      for (let pass = 0; pass < smoothPasses; pass++) {
+        const next = ys.slice();
+        for (let i = 1; i < n - 1; i++) {
+          const w0 = ys[Math.max(0, i - 2)];
+          const w1 = ys[i - 1];
+          const w2 = ys[i];
+          const w3 = ys[i + 1];
+          const w4 = ys[Math.min(n - 1, i + 2)];
+          next[i] = w0 * 0.12 + w1 * 0.22 + w2 * 0.32 + w3 * 0.22 + w4 * 0.12;
+        }
+        ys = next;
+      }
+      for (let i = 0; i < n; i++) {
+        filtered[i].y = ys[i] + liftY;
+      }
+    }
+    return filtered;
+  }
+
+  // Constrói fita plana horizontal contínua (sem torção de TubeGeometry nem z-fighting)
+  function buildFlatRibbonGeometry(spacedPts, halfWidth, yOffset = 0) {
+    const count = spacedPts.length;
+    const positions = new Float32Array(count * 2 * 3);
+    const normals = new Float32Array(count * 2 * 3);
+    const indices = [];
+
+    for (let i = 0; i < count; i++) {
+      const p = spacedPts[i];
+      const pPrev = spacedPts[Math.max(0, i - 1)];
+      const pNext = spacedPts[Math.min(count - 1, i + 1)];
+      let tx = pNext.x - pPrev.x;
+      let tz = pNext.z - pPrev.z;
+      const len = Math.hypot(tx, tz) || 1;
+      tx /= len;
+      tz /= len;
+
+      // Perpendicular horizontal no plano XZ
+      const rx = -tz * halfWidth;
+      const rz = tx * halfWidth;
+
+      const base = i * 6;
+      const py = p.y + yOffset;
+      positions[base] = p.x - rx;
+      positions[base + 1] = py;
+      positions[base + 2] = p.z - rz;
+
+      positions[base + 3] = p.x + rx;
+      positions[base + 4] = py;
+      positions[base + 5] = p.z + rz;
+
+      normals[base] = 0; normals[base + 1] = 1; normals[base + 2] = 0;
+      normals[base + 3] = 0; normals[base + 4] = 1; normals[base + 5] = 0;
+
+      if (i < count - 1) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+    geom.setIndex(indices);
+    return geom;
+  }
+
+  // Estrada contínua suave + rastro luminoso progressivo estilo Qgis2threejs Kibiji
   function buildKibijiRoadAndTrail(curve, colorHex, widthScale = 1.0) {
     const group = new THREE.Group();
-    const numSegs = 260;
-    const pts = curve.getPoints(numSegs);
+    const numSegs = 280;
+    const spacedPts = curve.getSpacedPoints(numSegs);
 
-    // 1. Trilha base discreta (caminho completo previsto)
-    const baseTubeGeo = new THREE.TubeGeometry(curve, 220, 0.11 * widthScale, 6, false);
-    const baseTubeMat = new THREE.MeshBasicMaterial({
-      color: 0x0f172a,
+    // 1. Leito contínuo da rodovia (asfalto escuro delicado)
+    const baseGeo = buildFlatRibbonGeometry(spacedPts, 0.21 * widthScale, 0.0);
+    const baseMat = new THREE.MeshBasicMaterial({
+      color: 0x1e293b,
+      side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.65
+      opacity: 0.82,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
     });
-    group.add(new THREE.Mesh(baseTubeGeo, baseTubeMat));
+    group.add(new THREE.Mesh(baseGeo, baseMat));
 
+    // 2. Linha guia central delicada
     const guideGeo = new THREE.BufferGeometry().setFromPoints(
-      pts.map((p) => new THREE.Vector3(p.x, p.y + 0.08 * widthScale, p.z))
+      spacedPts.map((p) => new THREE.Vector3(p.x, p.y + 0.025, p.z))
     );
-    const guideLine = new THREE.Line(
-      guideGeo,
-      new THREE.LineBasicMaterial({
-        color: 0xe2e8f0,
-        transparent: true,
-        opacity: 0.42
-      })
+    group.add(
+      new THREE.Line(
+        guideGeo,
+        new THREE.LineBasicMaterial({
+          color: 0xe2e8f0,
+          transparent: true,
+          opacity: 0.45
+        })
+      )
     );
-    group.add(guideLine);
 
-    // 2. Rastro luminoso Kibiji (expande dinamicamente conforme `progress`)
-    const trailGeo = new THREE.TubeGeometry(curve, 260, 0.19 * widthScale, 8, false);
-    // Garante que o buffer não-indexado ou indexado tenha contagem exata por anel
+    // 3. Rastro luminoso Kibiji (mais estreito que o leito, acima sem z-fighting)
+    const trailGeo = buildFlatRibbonGeometry(spacedPts, 0.13 * widthScale, 0.045);
     const trailMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex || "#ff5a1f"),
+      side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.94
+      opacity: 0.94,
+      depthWrite: false
     });
     const trailMesh = new THREE.Mesh(trailGeo, trailMat);
-    trailMesh.position.y += 0.05 * widthScale;
 
-    if (trailGeo.index) {
-      growingTrailMaxVerts = trailGeo.index.count;
-    } else {
-      growingTrailMaxVerts = trailGeo.attributes.position.count;
-    }
+    growingTrailMaxVerts = trailGeo.index ? trailGeo.index.count : 0;
     growingTrailGeom = trailGeo;
     updateGrowingTrailRange(progress);
 
@@ -526,8 +615,8 @@ window.TerrainMoto3D = (function () {
   function updateGrowingTrailRange(t) {
     if (!growingTrailGeom || growingTrailMaxVerts <= 0) return;
     const clamped = Math.max(0.005, Math.min(1, t));
-    // TubeGeometry usa 6 * radialSegments * tubularSegments indices; arredonda ao múltiplo de 48
-    const step = 48;
+    // Cada segmento da fita usa 6 índices (2 triângulos)
+    const step = 6;
     const count = Math.min(
       growingTrailMaxVerts,
       Math.max(step, Math.floor((clamped * growingTrailMaxVerts) / step) * step)
@@ -704,35 +793,38 @@ window.TerrainMoto3D = (function () {
     // 1. Contornos SHP de todas as regiões + municípios das Serras (instantâneo via spatial grid)
     buildSHPContourLines(stateSampler, group);
 
-    // 2. Traçado OSRM real em toda SC projetado na superfície do GLB Estadual
+    // 2. Traçado OSRM/SHP contínuo e suavizado sobre o GLB Estadual
     const scPath = getGIS().paths.scTour || [];
-    const pts = [];
+    const rawPts = [];
     for (let i = 0; i < scPath.length; i++) {
       const [lon, lat] = scPath[i];
       const xz = lonLatToWorldXZ(lon, lat);
-      const y = stateSampler.sampleY(xz.x, xz.z, -Infinity, 1.5) + 0.36;
-      pts.push(new THREE.Vector3(xz.x, y, xz.z));
+      const y = stateSampler.sampleY(xz.x, xz.z, -Infinity, 1.5);
+      rawPts.push(new THREE.Vector3(xz.x, y, xz.z));
     }
 
+    const pts = buildSmoothRoadPoints(rawPts, 0.35, 10, 0.32);
     currentCurvePoints = pts;
-    currentCurve = new THREE.CatmullRomCurve3(pts, false, "catmullrom", 0.35);
+    currentCurve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
 
     let minY = Infinity, maxY = -Infinity;
     pts.forEach((p) => { if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y; });
     currentAltRange = [minY, Math.max(maxY, minY + 1)];
 
     // 3. Trilha Kibiji + Motocicleta Pequena Ilustrativa
-    const roadGroup = buildKibijiRoadAndTrail(currentCurve, rota.corRota, 1.35);
-    motoGroup = buildMotorcycle(rota.corRota, 1.05, true);
+    const roadGroup = buildKibijiRoadAndTrail(currentCurve, rota.corRota, 1.05);
+    motoGroup = buildMotorcycle(rota.corRota, 0.78, true);
 
     group.add(roadGroup, motoGroup);
 
     // 4. Monumentos Rota Biker + Pinos das Serras
-    buildStopBeaconsAndPins(rota, currentCurve, group, stateSampler, null, 1, 1.55);
+    buildStopBeaconsAndPins(rota, currentCurve, group, stateSampler, null, 1, 1.05);
 
     routeGroup = group;
     scene.add(routeGroup);
 
+    smoothYaw = null;
+    smoothPitch = 0;
     updateMotorcycleTransform(0);
     const p = currentCurve.getPointAt(progress);
     if (isOverview) {
@@ -826,7 +918,7 @@ window.TerrainMoto3D = (function () {
       const lineMat = new THREE.LineBasicMaterial({
         color: new THREE.Color(ent.meta.color || "#fbbf24"),
         transparent: true,
-        opacity: 0.72
+        opacity: 0.65
       });
       (ent.meta.rings || []).forEach((ring) => {
         const pts = ring.map(([lon, lat]) => {
@@ -842,40 +934,38 @@ window.TerrainMoto3D = (function () {
       });
     });
 
-    // Amostragem da estrada OSRM real sobre a superfície combinada dos 2 GLBs
+    // Amostragem SHP da estrada contínua e suavizada sobre os 2 GLBs (sem quebrar nos degraus dos triângulos)
     const rawLonLat = gis.paths[rota.gisPathKey] || [];
-    const pts = [];
+    const rawPts = [];
     for (let i = 0; i < rawLonLat.length; i++) {
       const [lon, lat] = rawLonLat[i];
       const xz = lonLatToWorldXZ(lon, lat);
       const wx = xz.x * SERRA_ZOOM;
       const wz = xz.z * SERRA_ZOOM;
-      const prevY = pts.length > 0 ? pts[pts.length - 1].y : 1.5;
+      const prevY = rawPts.length > 0 ? rawPts[rawPts.length - 1].y : 1.5;
       const y = sampleMountainPairY(munEntries, wx, wz, prevY);
-      pts.push(new THREE.Vector3(wx, y + 0.18, wz));
+      rawPts.push(new THREE.Vector3(wx, y, wz));
     }
 
-    for (let k = 1; k < pts.length - 1; k++) {
-      const avgY = (pts[k - 1].y + pts[k].y * 2 + pts[k + 1].y) * 0.25;
-      if (Math.abs(pts[k].y - avgY) > 0.35) pts[k].y = avgY;
-    }
-
+    const pts = buildSmoothRoadPoints(rawPts, 0.24, 14, 0.26);
     currentCurvePoints = pts;
-    currentCurve = new THREE.CatmullRomCurve3(pts, false, "catmullrom", 0.35);
+    currentCurve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
 
     let minY = Infinity, maxY = -Infinity;
     pts.forEach((p) => { if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y; });
     currentAltRange = [minY, Math.max(maxY, minY + 1)];
 
-    const roadGroup = buildKibijiRoadAndTrail(currentCurve, rota.corRota, 0.72);
-    motoGroup = buildMotorcycle(rota.corRota, 0.44, false);
+    const roadGroup = buildKibijiRoadAndTrail(currentCurve, rota.corRota, 0.65);
+    motoGroup = buildMotorcycle(rota.corRota, 0.36, false);
     group.add(roadGroup, motoGroup);
 
-    buildStopBeaconsAndPins(rota, currentCurve, group, null, munEntries, SERRA_ZOOM, 0.72);
+    buildStopBeaconsAndPins(rota, currentCurve, group, null, munEntries, SERRA_ZOOM, 0.56);
 
     routeGroup = group;
     scene.add(routeGroup);
 
+    smoothYaw = null;
+    smoothPitch = 0;
     updateMotorcycleTransform(0);
     const p = currentCurve.getPointAt(progress);
     const tan = currentCurve.getTangentAt(progress).normalize();
@@ -1053,55 +1143,79 @@ window.TerrainMoto3D = (function () {
     const p = currentCurve.getPointAt(progress);
     const tan = currentCurve.getTangentAt(progress).normalize();
 
-    const tAhead = Math.min(1, progress + 0.012);
+    // Direção horizontal suavizada para movimento delicado tanto em retas quanto em curvas de serra
+    const tAhead = Math.min(1, progress + 0.024);
     const tanAhead = currentCurve.getTangentAt(tAhead).normalize();
-    const crossY = tan.x * tanAhead.z - tan.z * tanAhead.x;
-    const targetLean = Math.max(-0.5, Math.min(0.5, crossY * 6.5));
-    currentLean += (targetLean - currentLean) * Math.min(1, dt * 8 + 0.15);
+
+    const horizLen = Math.hypot(tan.x, tan.z) || 1;
+    const targetYaw = Math.atan2(tan.x, tan.z);
+    const targetPitch = Math.max(-0.18, Math.min(0.18, -Math.asin(Math.max(-0.9, Math.min(0.9, tan.y)))));
+
+    if (smoothYaw === null || dt === 0) {
+      smoothYaw = targetYaw;
+      smoothPitch = targetPitch;
+    } else {
+      let diffYaw = targetYaw - smoothYaw;
+      while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
+      while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
+      const alpha = Math.min(1, dt * 4.8);
+      smoothYaw += diffYaw * alpha;
+      smoothPitch += (targetPitch - smoothPitch) * Math.min(1, dt * 3.8);
+    }
+
+    // Inclinação (lean) delicada e proporcional à curva horizontal
+    const h1x = tan.x / horizLen;
+    const h1z = tan.z / horizLen;
+    const h2Len = Math.hypot(tanAhead.x, tanAhead.z) || 1;
+    const h2x = tanAhead.x / h2Len;
+    const h2z = tanAhead.z / h2Len;
+    const crossY = h1x * h2z - h1z * h2x;
+    const targetLean = Math.max(-0.22, Math.min(0.22, crossY * 2.4));
+    currentLean += (targetLean - currentLean) * Math.min(1, dt * 4.2 + 0.08);
 
     const isState = currentRoute.mode === "state-glb";
-    const liftY = isState ? 0.14 : 0.08;
+    const liftY = isState ? 0.08 : 0.05;
     motoGroup.position.set(p.x, p.y + liftY, p.z);
-    tempVecA.copy(p).add(tan);
-    motoGroup.lookAt(tempVecA.x, tempVecA.y + liftY, tempVecA.z);
+    motoGroup.rotation.order = "YXZ";
+    motoGroup.rotation.set(smoothPitch, smoothYaw, 0);
 
     if (motoGroup.userData.tiltGroup) {
       motoGroup.userData.tiltGroup.rotation.z = currentLean;
     }
 
     if (playing && dt > 0) {
-      const spin = dt * 12 * speedMultiplier;
+      const spin = dt * 10 * speedMultiplier;
       if (frontWheel) frontWheel.rotation.x += spin;
       if (rearWheel) rearWheel.rotation.x += spin;
     }
 
     updateGrowingTrailRange(progress);
 
-    const curveTightness = Math.min(1, Math.abs(currentLean) * 2.1);
-    const baseSpeed = isState ? 92 : 64;
+    const curveTightness = Math.min(1, Math.abs(currentLean) * 3.2);
+    const baseSpeed = isState ? 84 : 58;
     currentSpeedKmh = playing
-      ? Math.round((baseSpeed - curveTightness * 30) * (0.75 + speedMultiplier * 0.25))
+      ? Math.round((baseSpeed - curveTightness * 22) * (0.75 + speedMultiplier * 0.25))
       : 0;
 
     if (!isOverview) {
       if (cameraMode === "chase") {
-        const backDist = isState ? -18 : -10;
-        const upDist = isState ? 13 : 5.8;
-        const lookDist = isState ? 10 : 6;
-        tempVecB.copy(p).addScaledVector(tan, backDist);
-        tempVecB.y += upDist;
-        camera.position.lerp(tempVecB, Math.min(1, dt * 4.5 + 0.06));
-        tempVecC.copy(p).addScaledVector(tan, lookDist);
-        tempVecC.y += 1.4;
-        controls.target.lerp(tempVecC, Math.min(1, dt * 6 + 0.08));
+        const fwdX = Math.sin(smoothYaw);
+        const fwdZ = Math.cos(smoothYaw);
+        const backDist = isState ? -17 : -9.5;
+        const upDist = isState ? 12.5 : 5.5;
+        const lookDist = isState ? 9 : 5.5;
+        tempVecB.set(p.x + fwdX * backDist, p.y + upDist, p.z + fwdZ * backDist);
+        camera.position.lerp(tempVecB, Math.min(1, dt * 3.4 + 0.04));
+        tempVecC.set(p.x + fwdX * lookDist, p.y + 1.2, p.z + fwdZ * lookDist);
+        controls.target.lerp(tempVecC, Math.min(1, dt * 4.2 + 0.06));
         controls.update();
       } else if (cameraMode === "rider") {
+        const fwdX = Math.sin(smoothYaw);
+        const fwdZ = Math.cos(smoothYaw);
         const scaleR = isState ? 1.0 : 0.7;
-        tempVecB.copy(p).addScaledVector(tan, 0.35 * scaleR);
-        tempVecB.y += isState ? 2.4 : 1.25;
-        camera.position.lerp(tempVecB, Math.min(1, dt * 12 + 0.2));
-        tempVecC.copy(p).addScaledVector(tan, 15.0 * scaleR);
-        tempVecC.y += isState ? 1.4 : 0.7;
+        tempVecB.set(p.x + fwdX * 0.35 * scaleR, p.y + (isState ? 2.2 : 1.15), p.z + fwdZ * 0.35 * scaleR);
+        camera.position.lerp(tempVecB, Math.min(1, dt * 8 + 0.15));
+        tempVecC.set(p.x + fwdX * 15 * scaleR, p.y + (isState ? 1.3 : 0.65), p.z + fwdZ * 15 * scaleR);
         camera.lookAt(tempVecC);
       } else {
         controls.update();
